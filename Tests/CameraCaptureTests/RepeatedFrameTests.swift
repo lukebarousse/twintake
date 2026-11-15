@@ -493,6 +493,6 @@ private func read(_ buffer: CVPixelBuffer, grid: inout FingerprintGrid?) -> (Fra
         #expect(track.uniqueFrameRatio == nil && track.changedBeforeWrite == nil && track.longestRepeatRun == nil)
         #expect(track.nearRepeatOnArrival == nil && track.shortRunRepeats == nil && track.sameBufferRepeats == nil)
         #expect(track.heldBufferArrivals == nil && track.changedWhileHeld == nil && RepeatedFrameRule.verdict(track) == nil)
-        #expect(SessionManifest.currentSchemaVersion == "1.7")
+        #expect(SessionManifest.currentSchemaVersion == "1.8")
     }
 }

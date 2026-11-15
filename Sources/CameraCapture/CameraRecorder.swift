@@ -723,7 +723,8 @@ public final class CameraRecorder: SessionTrackRecorder, @unchecked Sendable {
             syncClock: CaptureGraph.clockLabel(facts.clock), preview: facts.previewAttached ? "on" : "off")
         let plan = CameraWriterController.FilePlan(codec: codec, width: graph.width, height: graph.height,
                                                    frameRate: controller.frameRate, bitrate: bitrate,
-                                                   audioChannels: controller.audioChannels)
+                                                   audioChannels: controller.audioChannels,
+                                                   videoLatencyNs: Int64(config.videoLatencyMs) * 1_000_000)
 
         let giveUpAfter = 6
         switch await controller.start(url: url, events: events, plan: plan, labels: labels, startHostNs: startHostNs,

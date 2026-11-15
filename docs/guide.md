@@ -360,10 +360,12 @@ TwinTake saves every setting at once.
 | Codec | HEVC, H.264, ProRes 422 LT | HEVC |
 | Camera bitrate | 40, 60, 80, 100, 150 Mbps | 60 Mbps |
 | Screen bitrate | 15, 20, 30, 40, 60 Mbps | 30 Mbps |
+| Picture fix | Off, 1 to 6 frames | Off |
 | Folder | Choose… | `~/Movies/TwinTake` |
 | Show the session in Finder after Stop | on or off | off |
 
 - The codec applies to both files. ProRes 422 LT has no bitrate setting.
+- Picture fix moves the camera picture earlier in camera.mov to match its sound. A camera and a capture card deliver the picture later than the audio (about 3 frames with an a6600 through a Cam Link 4K), so without it your lips move after your voice. Find your value with a clap: see docs/TESTING.md, Start and timing, Lip sync.
 - If the Mac has no encoder for the codec, a warning says which codec camera.mov uses instead.
 - You can change the codec, the bitrates and the folder only while nothing records. A change never opens the camera again; the next take uses it.
 - **Mic check** and **Mic warning** are here too. See [Mic check and the mic warning](#mic-check-and-the-mic-warning).

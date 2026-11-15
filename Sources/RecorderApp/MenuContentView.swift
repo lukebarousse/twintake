@@ -740,6 +740,22 @@ private struct OptionsPanel: View {
                 .disabled(!idle || settings.codec == .proRes422LT)
             }
             GridRow {
+                RowLabel("Picture fix")
+                Picker("Camera picture delay fix", selection: $settings.cameraVideoLatencyMs) {
+                    ForEach(RecorderSettings.cameraVideoLatencyChoicesMs, id: \.self) {
+                        Text(RecorderSettings.cameraVideoLatencyLabel($0)).tag($0)
+                    }
+                    if !RecorderSettings.cameraVideoLatencyChoicesMs.contains(settings.cameraVideoLatencyMs) {
+                        Text(RecorderSettings.cameraVideoLatencyLabel(settings.cameraVideoLatencyMs))
+                            .tag(settings.cameraVideoLatencyMs)
+                    }
+                }
+                .labelsHidden()
+                .disabled(!idle)
+                .help("Moves the camera picture earlier to match its sound: the camera and the capture card "
+                    + "deliver the picture later than the audio. Measure it with a clap in front of the camera.")
+            }
+            GridRow {
                 RowLabel("Screen")
                 Picker("Screen bitrate", selection: $settings.screenBitrateMbps) {
                     ForEach(RecorderSettings.screenBitratesMbps, id: \.self) { Text("\($0) Mbps").tag($0) }

@@ -20,6 +20,9 @@ struct CameraVideoResult: Sendable, Equatable {
     var rateMismatch: Double?
     /// Real time minus the frame timestamps at the end, since t0 (the clock correction).
     var correctionNs: Int64 = 0
+    /// How much earlier than their corrected time the frames were placed: the camera's video
+    /// latency compensation (`CameraRecorderConfig.videoLatencyMs`). 0 when none.
+    var videoLatencyNs: Int64 = 0
     var clockLabel: String = "unknown"
     var failed: Bool = false
     /// Frames that arrived before the file began (from prepare on). Never in the file.
@@ -69,6 +72,9 @@ final class CameraVideoPipeline: @unchecked Sendable {
     /// correction is off (or the capture is very slow): track_start warns. A capture card
     /// normally delivers within 100 ms; at `lateMarginNs` frames are dropped as late.
     static let implausibleArrivalLagNs: Int64 = 150_000_000
+    /// The largest video latency compensation: well under `lateMarginNs`, so a compensated frame
+    /// still reaches its slot before the stall timer repeats the picture there.
+    static let maxVideoLatencyNs: Int64 = 300_000_000
 
     private struct Status {
         var frames = 0
@@ -147,6 +153,11 @@ final class CameraVideoPipeline: @unchecked Sendable {
     private var finishContinuation: CheckedContinuation<CameraVideoResult, Never>?
     /// Counts files, so a time limit set for one file never acts on the next.
     private var fileGeneration = 0
+    /// The camera path's video latency for this file (`arm`): every frame is placed this much
+    /// before its corrected time. The capture card stamps a frame when it reaches the Mac, so
+    /// the time the camera and the card took is in the timestamp, while their audio arrives
+    /// sooner; without this the picture lags its sound.
+    private var videoLatencyNs: Int64 = 0
 
     /// - Parameter streamClock: the camera stream's clock recovery; a new one for a stream of its own.
     init(queue: DispatchQueue, frameRate: FrameRate, streamClock: StreamClock = StreamClock(),
@@ -198,8 +209,10 @@ final class CameraVideoPipeline: @unchecked Sendable {
         }
         let corrected = streamClock.observe(ptsNs: ptsNs, arrivalNs: arrivalNs)
         guard !finishing else { return }
+        // When the picture was really taken: the corrected time minus the camera path's latency.
+        let captured = GridMath.add(corrected, -videoLatencyNs)
         guard var grid = slotter else {
-            if writer != nil, let timing, !stopRequested, corrected >= timing.startNs {
+            if writer != nil, let timing, !stopRequested, captured >= timing.startNs {
                 begin(frame, ptsNs: ptsNs, arrivalNs: arrivalNs, timing: timing)
             } else {
                 preStartFrames += 1
@@ -211,7 +224,7 @@ final class CameraVideoPipeline: @unchecked Sendable {
             otherSizeFrames += 1
             return
         }
-        let placement = grid.place(correctedNs: corrected)
+        let placement = grid.place(correctedNs: captured)
         slotter = grid
         // Every frame of the file's span counts, written or not: the check is about what arrives.
         let fingerprint = placement == .afterEnd ? nil : checkArrival(frame)
@@ -234,9 +247,11 @@ final class CameraVideoPipeline: @unchecked Sendable {
 
     /// Starts feeding `input`: the first frame at or after `timing.startNs` becomes slot 0 and
     /// calls `onBegin` with its host time.
+    /// - Parameter videoLatencyNs: the camera path's video latency to compensate in this file (0-500 ms).
     func arm(writer: AVAssetWriter, input: AVAssetWriterInput, adaptor: AVAssetWriterInputPixelBufferAdaptor,
-             timing: SessionTiming, events: EventLog, trackStartData: [String: String],
+             timing: SessionTiming, events: EventLog, trackStartData: [String: String], videoLatencyNs: Int64 = 0,
              onBegin: @escaping @Sendable (UInt64) -> Void) async {
+        let latency = min(max(videoLatencyNs, 0), Self.maxVideoLatencyNs)
         let box = WriterHandlesBox(writer: writer, input: input, adaptor: adaptor)
         await queue.run { [self] in
             resetForNewFile()
@@ -246,6 +261,7 @@ final class CameraVideoPipeline: @unchecked Sendable {
             self.timing = timing
             self.events = events
             self.trackStartData = trackStartData
+            self.videoLatencyNs = latency
             self.onBegin = onBegin
             status.withLock { $0.armed = true }
         }
@@ -363,8 +379,9 @@ final class CameraVideoPipeline: @unchecked Sendable {
     }
 
     private func begin(_ frame: CVPixelBuffer, ptsNs: UInt64, arrivalNs: UInt64, timing: SessionTiming) {
-        // The frame's real time: slot 0 is the first frame at or after the scheduled start.
-        let origin = streamClock.corrected(ptsNs)
+        // The frame's real time: slot 0 is the first frame taken at or after the scheduled start.
+        let corrected = streamClock.corrected(ptsNs)
+        let origin = GridMath.add(corrected, -videoLatencyNs)
         var grid = CameraSlotter(frameRate: frameRate, originNs: origin)
         _ = grid.place(correctedNs: origin)
         slotter = grid
@@ -379,8 +396,9 @@ final class CameraVideoPipeline: @unchecked Sendable {
             $0.lastWrittenArrivalNs = arrivalNs
         }
 
-        // The frame's arrival after its corrected time: the capture latency, normally under 100 ms.
-        let correctedLagNs = GridMath.delta(arrivalNs, origin)
+        // The frame's arrival after its corrected time (before the latency compensation): the
+        // capture's own delay, normally under 100 ms.
+        let correctedLagNs = GridMath.delta(arrivalNs, corrected)
         var data = trackStartData
         data["file"] = SessionFolder.cameraFileName
         data["role"] = TrackInfo.Role.cameraVideo.rawValue
@@ -392,6 +410,7 @@ final class CameraVideoPipeline: @unchecked Sendable {
         data["first_frame_arrival_lag_ms"] = GridMath.ms(GridMath.delta(arrivalNs, ptsNs))
         data["corrected_arrival_lag_ms"] = GridMath.ms(correctedLagNs)
         data["clock_correction_ms"] = GridMath.ms(streamClock.correctionNs)
+        data["video_latency_compensation_ms"] = GridMath.ms(videoLatencyNs)
         data["frames_before_start"] = String(preStartFrames)
         data["frame_size"] = "\(CVPixelBufferGetWidth(frame))x\(CVPixelBufferGetHeight(frame))"
         data["pixel_format"] = FormatLabel.fourCC(CVPixelBufferGetPixelFormatType(frame))
@@ -567,6 +586,7 @@ final class CameraVideoPipeline: @unchecked Sendable {
         result.arrivalFps = meter.arrivalFps
         result.rateMismatch = meter.mismatch
         result.correctionNs = streamClock.correctionNs
+        result.videoLatencyNs = videoLatencyNs
         result.clockLabel = mapper.label
         result.failed = !clean
         result.preStartFrames = preStartFrames

@@ -58,13 +58,16 @@ private struct Take {
     var audioIndex: Int64 = 0
     /// No audio buffer that ends after this is fed (the capture has not delivered it yet at Stop).
     var audioLimitNs = UInt64.max
+    /// Added to every frame's timestamp and arrival: a camera path that delivers (and stamps) its
+    /// pictures this much after they were taken, while its audio is on time.
+    var pictureDelayNs: UInt64 = 0
 
     func hostNs(ofSample index: Int64) -> UInt64 { camera.baseNs + UInt64(index * 1_000_000_000 / 48_000) }
 
     /// Feeds frames `range`, and the camera audio up to the end of each frame, like the capture does.
     mutating func feed(_ range: Range<Int64>, pace: Bool) async throws {
         for n in range {
-            let pts = camera.ptsNs(n), arrival = camera.arrivalNs(n)
+            let pts = camera.ptsNs(n) + pictureDelayNs, arrival = camera.arrivalNs(n) + pictureDelayNs
             now.set(arrival)
             let video = controller.video, box = box
             await controller.videoQueue.run { video.receive(box.frames[Int(n % 8)], ptsNs: pts, arrivalNs: arrival) }
@@ -223,6 +226,73 @@ private struct AudioBuffersBox: @unchecked Sendable { let buffers: [(CMSampleBuf
         #expect(videoStart.data?["preview"] == "off" && videoStart.data?["first_pts_source"] == "sample")
         let audioStart = try #require(logged.first { $0.type == .trackStart && $0.data?["role"] == "mic" })
         #expect(audioStart.data?["first_pts_host_ns"] == String(origin) && audioStart.data?["file"] == "camera.mov")
+    }
+
+    /// The Cam Link stamps a frame when it reaches the Mac, so the camera's and the card's own
+    /// delay is in the timestamp while the audio arrives on time: the picture lags its sound by
+    /// that delay (about 3 frames on Luke's a6600, 2026-11-14). With the compensation set to the
+    /// delay, slot 0 is the first frame taken at or after the start and sits at the time it was
+    /// taken, so the picture lines up with the audio again.
+    @Test(arguments: [false, true]) func theVideoLatencyCompensationLinesThePictureUpWithItsSound(compensate: Bool) async throws {
+        let dir = try tempDir("camera-latency")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("camera.mov")
+        let events = try EventLog(url: dir.appendingPathComponent("events.jsonl"))
+        let rate = FrameRate.fps23_976
+        let delayNs: UInt64 = 125_000_000
+
+        var camera = SimulatedCamera()
+        camera.baseNs = HostClock.nowNs() - 120_000_000_000
+        camera.jitterNs = 2_000_000
+        let now = FakeNow()
+        let controller = CameraWriterController(frameRate: rate, audioChannels: 2, now: { now.ns })
+        controller.configure(syncClock: nil)
+        var take = Take(camera: camera, controller: controller, now: now)
+        take.pictureDelayNs = delayNs
+
+        var filePlan = plan()
+        filePlan.videoLatencyNs = compensate ? Int64(delayNs) : 0
+        let startNs = camera.realNs(48) + 10_000_000
+        try await take.feed(0..<36, pace: false)
+        let start = Task { await controller.start(url: url, events: events, plan: filePlan, labels: labels,
+                                                  startHostNs: startNs, giveUpAfter: 10) }
+        #expect(await CameraRecorder.waitUntil({ controller.video.isArmed }, atMost: .seconds(5)))
+        let stopNs = camera.realNs(200) - 5_000_000
+        take.audioLimitNs = stopNs
+        try await take.feed(36..<210, pace: true)
+        #expect(await start.value == .started)
+        let finish = await controller.stop(timeout: 15, stopNs: stopNs)
+        #expect(finish.playable, "\(String(describing: finish.error))")
+        events.close()
+
+        let timing = controller.timing()
+        let video = try #require(timing.video)
+        let audio = try #require(timing.audio)
+        let origin = try #require(video.originNs)
+        #expect(audio.firstPtsHostNs == origin)
+        #expect(video.videoLatencyNs == (compensate ? Int64(delayNs) : 0))
+        // Slot 0's picture and the audio at file time 0.
+        let firstFrame: Int64 = compensate ? 49 : 46
+        let pictureLagNs = GridMath.delta(origin, camera.realNs(firstFrame))
+        if compensate {
+            #expect(video.preStartFrames == 49)
+            #expect(pictureLagNs.magnitude < 3_000_000, "picture lags its sound by \(pictureLagNs / 1_000_000) ms")
+        } else {
+            // Without it the picture of frame 46 plays with the sound taken 125 ms after it.
+            #expect(video.preStartFrames == 46)
+            #expect(abs(pictureLagNs - Int64(delayNs)) < 3_000_000, "lag \(pictureLagNs / 1_000_000) ms")
+        }
+
+        var facts = CameraTrackFacts(videoDevice: DeviceInfo(name: "Cam Link 4K", uid: "camlink"), codec: .hevc,
+                                     width: 320, height: 180, frameRate: rate)
+        facts.apply(video: video, audio: audio, audioDevice: DeviceInfo(name: "Cam Link 4K", uid: "camlink-audio"))
+        #expect(CameraTrackBuilder.tracks(facts)[0].videoLatencyCompensationMs == (compensate ? 125 : 0))
+
+        let logged = try EventLog.read(dir.appendingPathComponent("events.jsonl"))
+        let videoStart = try #require(logged.first { $0.type == .trackStart && $0.data?["role"] == "camera_video" })
+        #expect(videoStart.data?["video_latency_compensation_ms"] == (compensate ? "125.0" : "0.0"))
+        // The compensation is not capture lag: no "frames arrive late" warning.
+        #expect(!logged.contains { $0.type == .warning && $0.data?["corrected_arrival_lag_ms"] != nil })
     }
 
     /// The camera stops sending frames for a second mid-take: the stall timer repeats the last

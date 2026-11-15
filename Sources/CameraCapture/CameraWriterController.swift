@@ -41,6 +41,8 @@ final class CameraWriterController: NSObject, AVCaptureVideoDataOutputSampleBuff
         var bitrate: Int
         /// Channels of the camera audio track; nil writes no audio track.
         var audioChannels: Int?
+        /// The camera path's video latency to compensate: frames are placed this much earlier.
+        var videoLatencyNs: Int64 = 0
     }
 
     /// Text for the track_start events.
@@ -256,7 +258,7 @@ final class CameraWriterController: NSObject, AVCaptureVideoDataOutputSampleBuff
         var trackStart = labels.videoTrackStartData
         trackStart["warmup_ms"] = GridMath.ms(GridMath.delta(HostClock.nowNs(), calledNs))
         await video.arm(writer: handles.writer, input: handles.video, adaptor: handles.adaptor, timing: timing,
-                        events: events, trackStartData: trackStart) { [weak self] originNs in
+                        events: events, trackStartData: trackStart, videoLatencyNs: plan.videoLatencyNs) { [weak self] originNs in
             self?.didBegin(originNs)
             signal.fire(.started)
         }

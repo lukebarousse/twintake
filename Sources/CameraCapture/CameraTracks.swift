@@ -39,6 +39,8 @@ struct CameraTrackFacts: Sendable {
     var slotsSkipped: Int?
     var measuredPtsFps: Double?
     var measuredArrivalFps: Double?
+    /// The video latency compensation the file was written with, in ms (1.8).
+    var videoLatencyCompensationMs: Int?
     /// The repeated-frame check (1.7): frames checked, repeated or nearly repeated on arrival, who
     /// repeated them, and frames that changed after they arrived.
     var frameCheck: RepeatedFrameCounter?
@@ -64,6 +66,7 @@ extension CameraTrackFacts {
             slotsSkipped = Int(video.stats.slotsSkipped)
             measuredPtsFps = video.ptsFps
             measuredArrivalFps = video.arrivalFps
+            videoLatencyCompensationMs = Int((Double(video.videoLatencyNs) / 1e6).rounded())
             frameCheck = video.frameCheck
         }
         if let audio, let audioDevice, audio.frames > 0 {
@@ -93,6 +96,7 @@ enum CameraTrackBuilder {
         video.slotsSkipped = f.slotsSkipped
         video.measuredPtsFps = f.measuredPtsFps.map(Self.rounded)
         video.measuredArrivalFps = f.measuredArrivalFps.map(Self.rounded)
+        video.videoLatencyCompensationMs = f.videoLatencyCompensationMs
         if let check = f.frameCheck {
             video.framesChecked = Int(check.checked)
             video.repeatedOnArrival = Int(check.repeatedOnArrival)

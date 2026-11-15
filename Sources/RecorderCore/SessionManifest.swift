@@ -85,6 +85,11 @@ public struct TrackInfo: Codable, Hashable, Sendable {
     /// arrived at (host clock). They differ when the device stamps a nominal frame interval.
     public var measuredPtsFps: Double?
     public var measuredArrivalFps: Double?
+    /// Camera video (1.8): how much earlier than their timestamps the frames were placed, in ms:
+    /// the camera path's video latency that TwinTake compensated (`0` when none). The picture
+    /// lines up with camera.mov's audio once this matches the real latency of the camera and the
+    /// capture card. Missing in older takes: they have no compensation.
+    public var videoLatencyCompensationMs: Int?
     /// Camera video (1.7): frames that arrived during the file whose content the repeated-frame
     /// check read (a flat picture or a format it does not read is not counted).
     public var framesChecked: Int?
@@ -223,7 +228,7 @@ public struct SyncInfo: Codable, Hashable, Sendable {
 /// session.json. Written with status "recording" at start and rewritten at stop.
 /// A file that still says "recording" after the app quit needs recovery.
 public struct SessionManifest: Codable, Sendable {
-    public static let currentSchemaVersion = "1.7"
+    public static let currentSchemaVersion = "1.8"
 
     public enum Status: String, Codable, Sendable {
         case recording

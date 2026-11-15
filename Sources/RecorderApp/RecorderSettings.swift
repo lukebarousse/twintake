@@ -103,6 +103,7 @@ final class RecorderSettings {
         static let controlBarPlaces = "controlBar.places"
         static let controlBarLastDisplay = "controlBar.lastDisplayUUID"
         static let flagLookback = "markers.flagLookbackS"
+        static let cameraVideoLatency = "camera.videoLatencyMs"
         static let replayWindowFrames = "replay.frames"
         static let replayWindowLastDisplay = "replay.lastDisplayUUID"
         static let replaySpeed = "replay.speed"
@@ -121,6 +122,9 @@ final class RecorderSettings {
     /// How far back a Flag points by default, in seconds: a mistake is noticed 1 to 2 minutes later.
     nonisolated static let defaultFlagLookbackSeconds = 180
     nonisolated static let flagLookbackRange: ClosedRange<Int> = 10...1800
+    /// Camera picture delay fix, in ms: 0 to 6 frames at 23.976 (one frame is 41.7 ms).
+    nonisolated static let cameraVideoLatencyChoicesMs = [0, 42, 83, 125, 167, 209, 250]
+    nonisolated static let cameraVideoLatencyRange: ClosedRange<Int> = 0...300
 
     @ObservationIgnored private let defaults: UserDefaults
 
@@ -166,6 +170,11 @@ final class RecorderSettings {
     var dimOutsideFrame: Bool { didSet { defaults.set(dimOutsideFrame, forKey: Key.dimOutside) } }
     var codec: VideoCodec { didSet { defaults.set(codec.rawValue, forKey: Key.codec) } }
     var cameraBitrateMbps: Int { didSet { defaults.set(cameraBitrateMbps, forKey: Key.cameraBitrate) } }
+    /// The camera path's video latency camera.mov compensates, in ms (`CameraRecorderConfig.videoLatencyMs`),
+    /// within `cameraVideoLatencyRange`. 0 (no compensation) until measured with a clap test.
+    var cameraVideoLatencyMs: Int {
+        didSet { defaults.set(cameraVideoLatencyMs, forKey: Key.cameraVideoLatency) }
+    }
     var screenBitrateMbps: Int { didSet { defaults.set(screenBitrateMbps, forKey: Key.screenBitrate) } }
     var outputFolder: URL { didSet { defaults.set(outputFolder.path, forKey: Key.outputFolder) } }
     var revealInFinder: Bool { didSet { defaults.set(revealInFinder, forKey: Key.revealInFinder) } }
@@ -260,6 +269,22 @@ final class RecorderSettings {
         return value
     }
 
+    /// `value` inside `cameraVideoLatencyRange`.
+    nonisolated static func clampedCameraVideoLatency(_ value: Int) -> Int {
+        min(max(value, cameraVideoLatencyRange.lowerBound), cameraVideoLatencyRange.upperBound)
+    }
+
+    /// "3 frames (125 ms)", "Off" for 0.
+    nonisolated static func cameraVideoLatencyLabel(_ ms: Int) -> String {
+        guard ms > 0 else { return "Off" }
+        let frames = Double(ms) * 24 / 1001
+        let rounded = frames.rounded()
+        if abs(frames - rounded) < 0.05 {
+            return "\(Int(rounded)) frame\(rounded == 1 ? "" : "s") (\(ms) ms)"
+        }
+        return "\(ms) ms"
+    }
+
     /// `value` inside `flagLookbackRange`.
     nonisolated static func clampedFlagLookback(_ value: Int) -> Int {
         min(max(value, flagLookbackRange.lowerBound), flagLookbackRange.upperBound)
@@ -289,6 +314,7 @@ final class RecorderSettings {
         dimOutsideFrame = bool(Key.dimOutside, true)
         codec = defaults.string(forKey: Key.codec).flatMap(VideoCodec.init(rawValue:)) ?? .hevc
         cameraBitrateMbps = int(Key.cameraBitrate, 60)
+        cameraVideoLatencyMs = Self.clampedCameraVideoLatency(int(Key.cameraVideoLatency, 0))
         screenBitrateMbps = int(Key.screenBitrate, 30)
         outputFolder = defaults.string(forKey: Key.outputFolder).map { URL(fileURLWithPath: $0, isDirectory: true) }
             ?? Self.defaultOutputFolder
@@ -394,7 +420,7 @@ final class RecorderSettings {
         return [mode.rawValue, camera.storage, cameraAudio.storage, lastCameraFrameRate.storage,
                 displayUUID ?? "auto", framePresetID ?? "auto", anchors, screenMic.storage, "\(systemAudio)",
                 "\(snapOnStart)", "\(windowOnly)", "\(hideParallelsToolbar)", "\(parallelsToolbarOffsetPt)",
-                codec.rawValue, "\(cameraBitrateMbps)", "\(screenBitrateMbps)",
+                codec.rawValue, "\(cameraBitrateMbps)", "\(screenBitrateMbps)", "\(cameraVideoLatencyMs)",
                 outputFolder.path].joined(separator: "|")
     }
 }

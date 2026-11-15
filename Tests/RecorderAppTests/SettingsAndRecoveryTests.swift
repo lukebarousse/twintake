@@ -167,6 +167,30 @@ import WindowTools
         #expect(RecorderSettings.clampedToolbarOffset(.nan) == 0)
         #expect(RecorderSettings.clampedToolbarOffset(2.5) == 2.5)
     }
+
+    /// The camera picture delay fix: off by default, saved, clamped to 0-300 ms, part of the
+    /// fingerprint, labelled in frames when it is a whole number of frames.
+    @Test func cameraVideoLatency() {
+        let (defaults, name) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: name) }
+        let s = RecorderSettings(defaults: defaults)
+        #expect(s.cameraVideoLatencyMs == 0)
+        let before = s.fingerprint
+        s.cameraVideoLatencyMs = 125
+        #expect(s.fingerprint != before)
+        #expect(RecorderSettings(defaults: defaults).cameraVideoLatencyMs == 125)
+        defaults.set(900, forKey: RecorderSettings.Key.cameraVideoLatency)
+        #expect(RecorderSettings(defaults: defaults).cameraVideoLatencyMs == 300)
+        defaults.set(-5, forKey: RecorderSettings.Key.cameraVideoLatency)
+        #expect(RecorderSettings(defaults: defaults).cameraVideoLatencyMs == 0)
+        #expect(RecorderSettings.cameraVideoLatencyLabel(0) == "Off")
+        #expect(RecorderSettings.cameraVideoLatencyLabel(42) == "1 frame (42 ms)")
+        #expect(RecorderSettings.cameraVideoLatencyLabel(125) == "3 frames (125 ms)")
+        #expect(RecorderSettings.cameraVideoLatencyLabel(140) == "140 ms")
+        for ms in RecorderSettings.cameraVideoLatencyChoicesMs.dropFirst() {
+            #expect(RecorderSettings.cameraVideoLatencyLabel(ms).hasSuffix("(\(ms) ms)"), "\(ms)")
+        }
+    }
 }
 
 @Suite struct SessionRecoveryTests {

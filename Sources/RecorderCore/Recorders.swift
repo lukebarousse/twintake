@@ -22,12 +22,20 @@ public struct CameraRecorderConfig: Sendable, Hashable {
     public var codec: VideoCodec
     /// Target average bitrate in bits per second (ignored for ProRes).
     public var bitrate: Int
+    /// How far the camera's picture runs behind its sound on the way to the Mac, in ms (0-300).
+    /// A capture card stamps each frame when it reaches the Mac, so the time the camera and the
+    /// card spent on the picture is in the timestamp, while their audio arrives sooner. camera.mov
+    /// places every frame this much earlier, so the picture lines up with its sound. Measured,
+    /// not detected: a clap in front of the camera shows it (docs/TESTING.md).
+    public var videoLatencyMs: Int
 
     public init(videoDeviceUID: String, audioDeviceUID: String?, width: Int? = nil, height: Int? = nil,
-                frameRate: FrameRate? = nil, codec: VideoCodec = .hevc, bitrate: Int = 60_000_000) {
+                frameRate: FrameRate? = nil, codec: VideoCodec = .hevc, bitrate: Int = 60_000_000,
+                videoLatencyMs: Int = 0) {
         self.videoDeviceUID = videoDeviceUID; self.audioDeviceUID = audioDeviceUID
         self.width = width; self.height = height; self.frameRate = frameRate
         self.codec = codec; self.bitrate = bitrate
+        self.videoLatencyMs = videoLatencyMs
     }
 
     /// True when the recorder follows the camera's signal (no size or rate is required).

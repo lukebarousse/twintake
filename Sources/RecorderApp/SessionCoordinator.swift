@@ -883,7 +883,7 @@ final class SessionCoordinator {
                 // No size or rate: camera.mov follows the camera's signal.
                 cameraConfig = CameraRecorderConfig(
                     videoDeviceUID: uid, audioDeviceUID: audio, codec: settings.codec,
-                    bitrate: settings.cameraBitrateMbps * 1_000_000)
+                    bitrate: settings.cameraBitrateMbps * 1_000_000, videoLatencyMs: settings.cameraVideoLatencyMs)
                 cameraSignal = currentCameraSignal()
             } else {
                 issues.append(PreflightIssue(id: "app.no_camera", severity: .blocker,
