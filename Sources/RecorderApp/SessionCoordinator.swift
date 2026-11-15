@@ -983,6 +983,7 @@ final class SessionCoordinator {
                 ?? warm.flatMap { $0.state == .ready && !$0.broken && !$0.recorder.isReconnecting
                     && PreviewRules.sameCamera($0.recorder.config, config) ? $0.recorder : nil }
             open?.useEncoder(codec: config.codec, bitrate: config.bitrate)
+            open?.useVideoLatency(ms: config.videoLatencyMs)
             let recorder = open ?? CameraRecorder(config: config)
             if let cameraIssues = await Self.waitAtMost(Self.cameraPreflightTimeout, { await recorder.preflight() }) {
                 found += cameraIssues
@@ -1256,8 +1257,11 @@ final class SessionCoordinator {
         takeCameraID = cameraRecorder == nil ? nil : takeID
         // A claimed camera keeps what it reported since Start was pressed.
         if freshCamera { takeCameraBroken = false }
-        // The codec and bitrate of the moment: a claimed preview camera opened before a change.
-        if let config = plan.camera { cameraRecorder?.useEncoder(codec: config.codec, bitrate: config.bitrate) }
+        // The codec, bitrate and Picture fix of the moment: a claimed preview camera opened before a change.
+        if let config = plan.camera {
+            cameraRecorder?.useEncoder(codec: config.codec, bitrate: config.bitrate)
+            cameraRecorder?.useVideoLatency(ms: config.videoLatencyMs)
+        }
         cameraRecorder?.keepPreviewWhileRecording(keepPreview)
         if keepPreview, freshCamera { previewFeed.resetStats() }
         let screenRecorder = screenConfig.map { ScreenRecorder(config: $0, levels: levels) }

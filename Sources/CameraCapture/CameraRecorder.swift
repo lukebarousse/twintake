@@ -159,6 +159,8 @@ public final class CameraRecorder: SessionTrackRecorder, @unchecked Sendable {
     private var picture = PictureCheck.Status()
     /// The codec and bitrate the next file uses (`useEncoder`); nil: the config's.
     private var encoder: (codec: VideoCodec, bitrate: Int)?
+    /// The Picture fix the next file uses (`useVideoLatency`); nil: the config's.
+    private var videoLatency: Int?
     /// The codec of the file that `start` began, for its track in session.json.
     private var fileCodec: VideoCodec?
 
@@ -275,6 +277,19 @@ public final class CameraRecorder: SessionTrackRecorder, @unchecked Sendable {
     /// the settings of the moment without opening again. Only takes a lock.
     public func useEncoder(codec: VideoCodec, bitrate: Int) {
         locked { encoder = (codec, bitrate) }
+    }
+
+    /// The video latency compensation (ms) the next camera.mov uses: the config's, or the last
+    /// `useVideoLatency`.
+    public var videoLatencyMs: Int {
+        locked { videoLatency ?? config.videoLatencyMs }
+    }
+
+    /// The video latency compensation for the next file, in place of the config's. Like the
+    /// encoder settings, only the writer uses it, so a preview camera that opened before the
+    /// Picture fix changed records with the value of the moment. Only takes a lock.
+    public func useVideoLatency(ms: Int) {
+        locked { videoLatency = ms }
     }
 
     // MARK: - SessionTrackRecorder
@@ -724,7 +739,7 @@ public final class CameraRecorder: SessionTrackRecorder, @unchecked Sendable {
         let plan = CameraWriterController.FilePlan(codec: codec, width: graph.width, height: graph.height,
                                                    frameRate: controller.frameRate, bitrate: bitrate,
                                                    audioChannels: controller.audioChannels,
-                                                   videoLatencyNs: Int64(config.videoLatencyMs) * 1_000_000)
+                                                   videoLatencyNs: Int64(videoLatencyMs) * 1_000_000)
 
         let giveUpAfter = 6
         switch await controller.start(url: url, events: events, plan: plan, labels: labels, startHostNs: startHostNs,

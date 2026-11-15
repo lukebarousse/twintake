@@ -517,6 +517,15 @@ private func outcome(correlation: Double?, level: Double? = nil, voiced: Double 
         return try ThreadRuleTests.codeLines(url).map(\.1)
     }
 
+    /// Wherever a take or preflight reuses a camera that opened earlier, it hands over the codec,
+    /// the bitrate and the Picture fix of the moment (a warm camera kept Off on 2026-11-14).
+    @Test func aReusedCameraGetsThePictureFixOfTheMoment() throws {
+        let code = try Self.coordinatorCode()
+        let encoder = code.filter { $0.contains(".useEncoder(codec: config.codec, bitrate: config.bitrate)") }.count
+        let latency = code.filter { $0.contains(".useVideoLatency(ms: config.videoLatencyMs)") }.count
+        #expect(encoder == 2 && latency == encoder)
+    }
+
     @Test func theRecordersMeterIntoTheMonitor() throws {
         let code = try Self.coordinatorCode()
         #expect(code.contains { $0.contains("CameraRecorder(config: config, levels: levels)") })

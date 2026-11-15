@@ -289,6 +289,19 @@ private func pixels(width: Int = 64, height: Int = 36, luma: UInt8 = 0, chroma: 
         #expect(CameraRecorderError.busy(reason: "it is recording.").errorDescription == "The camera cannot reconnect now: it is recording.")
     }
 
+    /// A preview camera opened with Picture fix Off and claimed by a take after it changed records
+    /// with the new value (the 2026-11-14 clap test recorded 0 ms twice): the take hands it over.
+    @Test func thePictureFixOfTheMomentReachesAWarmCamera() {
+        let recorder = CameraRecorder(config: CameraRecorderConfig(videoDeviceUID: "no-such-camera", audioDeviceUID: nil))
+        #expect(recorder.videoLatencyMs == 0)
+        recorder.useVideoLatency(ms: 125)
+        #expect(recorder.videoLatencyMs == 125)
+        #expect(recorder.config.videoLatencyMs == 0)
+        let configured = CameraRecorder(config: CameraRecorderConfig(videoDeviceUID: "no-such-camera", audioDeviceUID: nil,
+                                                                     videoLatencyMs: 83))
+        #expect(configured.videoLatencyMs == 83)
+    }
+
     /// Calibration on the live idle meters: two samples in a row, each a `MicCheck` that samples
     /// the camera mic and the Mac mic from their live meters (the metered preview and the idle Mac
     /// mic) and opens no session. The meters keep publishing between the samples; the second one
