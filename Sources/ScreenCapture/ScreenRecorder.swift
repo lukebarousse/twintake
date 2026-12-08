@@ -205,7 +205,11 @@ public final class ScreenRecorder: SessionTrackRecorder, @unchecked Sendable {
             if phase == .recording, let writer, writer.status == .failed {
                 return "writing failed: \(writer.error?.localizedDescription ?? "unknown error")"
             }
-            return systemAudioStopped.map { "system audio stopped: \($0)" }
+            if let systemAudioStopped { return "system audio stopped: \(systemAudioStopped)" }
+            // The Mac mic track: lost audio, or nothing but silence reaching the file. System
+            // audio is silent by nature, so only its lost audio would matter; the mic covers it.
+            guard phase == .recording, let mic = streams?.mic else { return nil }
+            return mic.writeHealth.problem(fileName: SessionFolder.screenFileName, nowNs: HostClock.nowNs())
         }
     }
 

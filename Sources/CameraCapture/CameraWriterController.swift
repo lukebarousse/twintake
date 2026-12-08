@@ -164,12 +164,19 @@ final class CameraWriterController: NSObject, AVCaptureVideoDataOutputSampleBuff
 
     /// What the app shows for camera.mov while recording; nil while it is written normally.
     func recordingProblem(nowNs: UInt64 = HostClock.nowNs()) -> String? {
-        let (early, writing, since, writer) = locked { (earlyStopReason, phase == .recording, writingSinceNs, self.writer) }
+        let (early, writing, since, writer, audio) = locked {
+            (earlyStopReason, phase == .recording, writingSinceNs, self.writer, currentAudio)
+        }
         if early == nil, writing, let writer, writer.status == .failed {
             return "writing failed: \(writer.error?.localizedDescription ?? "unknown error")"
         }
-        return Self.problem(earlyStop: early, writing: writing, lastFrameNs: video.lastWrittenArrivalNs,
-                            writingSinceNs: since, nowNs: nowNs)
+        if let problem = Self.problem(earlyStop: early, writing: writing, lastFrameNs: video.lastWrittenArrivalNs,
+                                      writingSinceNs: since, nowNs: nowNs) {
+            return problem
+        }
+        // The camera mic track: lost audio, or nothing but silence reaching the file.
+        guard writing, let audio else { return nil }
+        return audio.writeHealth.problem(fileName: SessionFolder.cameraFileName, nowNs: nowNs)
     }
 
     /// The rule behind `recordingProblem`: an early stop wins; else a file being written with no

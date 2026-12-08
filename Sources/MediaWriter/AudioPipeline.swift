@@ -17,7 +17,7 @@ package struct AudioTrackResult: Sendable, Equatable {
     package var firstCaptureHostNs: UInt64?
     /// Samples in the track, silence included.
     package var frames: Int64
-    /// Rate of the captured samples (the file is always 48 kHz).
+    /// Rate of the track's samples (always 48 kHz now: every buffer is converted to it).
     package var sourceSampleRate: Int
     /// Channels written to the file.
     package var channels: Int
@@ -27,14 +27,17 @@ package struct AudioTrackResult: Sendable, Equatable {
     package var overlapTrimmedFrames: Int64
     package var droppedBuffers: Int
     package var failed: Bool
+    /// Times the source format changed after the first buffer (each change was converted, not dropped).
+    package var formatChanges: Int
 
     package init(role: TrackInfo.Role, trackIndex: Int, firstPtsHostNs: UInt64?, firstCaptureHostNs: UInt64?,
                  frames: Int64, sourceSampleRate: Int, channels: Int, sourceFormat: String?, gapPaddedFrames: Int64,
-                 overlapTrimmedFrames: Int64, droppedBuffers: Int, failed: Bool) {
+                 overlapTrimmedFrames: Int64, droppedBuffers: Int, failed: Bool, formatChanges: Int = 0) {
         self.role = role; self.trackIndex = trackIndex; self.firstPtsHostNs = firstPtsHostNs
         self.firstCaptureHostNs = firstCaptureHostNs; self.frames = frames; self.sourceSampleRate = sourceSampleRate
         self.channels = channels; self.sourceFormat = sourceFormat; self.gapPaddedFrames = gapPaddedFrames
         self.overlapTrimmedFrames = overlapTrimmedFrames; self.droppedBuffers = droppedBuffers; self.failed = failed
+        self.formatChanges = formatChanges
     }
 
     /// Duration of the track in seconds.
@@ -43,11 +46,48 @@ package struct AudioTrackResult: Sendable, Equatable {
     /// track_stop data for this track: silence inserted for gaps, samples cut for overlaps, buffers dropped.
     package var trackStopData: [String: String] {
         let rate = max(1, sourceSampleRate)
-        return [
+        var data = [
             "gap_silence_ms": GridMath.ms(GridMath.ns(ofAudioFrames: gapPaddedFrames, sampleRate: rate)),
             "overlap_trim_ms": GridMath.ms(GridMath.ns(ofAudioFrames: overlapTrimmedFrames, sampleRate: rate)),
             "dropped_buffers": String(droppedBuffers),
         ]
+        if formatChanges > 0 { data["format_changes"] = String(formatChanges) }
+        return data
+    }
+}
+
+/// What reached the file of one audio track so far, for the warning the app shows during a take.
+package struct AudioWriteHealth: Sendable, Equatable {
+    /// Host time the track was due to start (the scheduled start), once attached to a file.
+    package var fileStartNs: UInt64?
+    /// Host time just past the newest sample written that was not exactly zero.
+    package var lastSoundNs: UInt64?
+    /// Buffers that never reached the file (they could not be converted).
+    package var lostBuffers = 0
+    /// The writer refused a buffer: nothing more reaches this track.
+    package var appendFailed = false
+
+    package init(fileStartNs: UInt64? = nil, lastSoundNs: UInt64? = nil, lostBuffers: Int = 0, appendFailed: Bool = false) {
+        self.fileStartNs = fileStartNs; self.lastSoundNs = lastSoundNs
+        self.lostBuffers = lostBuffers; self.appendFailed = appendFailed
+    }
+
+    /// No sample other than exact zero for this long = the track is silent. A live mic always has
+    /// a noise floor: a good 24-minute camera mic track had no zero run longer than 0.1 ms.
+    package static let silentAfterNs: UInt64 = 3_000_000_000
+    /// Lost buffers (about 10 ms each) before the app warns.
+    package static let lostBuffersLimit = 10
+
+    /// The problem to show for this track while recording, or nil. The text stays the same while
+    /// the problem lasts, so the app beeps and logs once. `fileName` e.g. "camera.mov".
+    /// - Parameter watchSilence: false for tracks that are silent by nature (system audio).
+    package func problem(fileName: String, nowNs: UInt64, watchSilence: Bool = true) -> String? {
+        if appendFailed { return "mic audio stopped: \(fileName) refused it" }
+        if lostBuffers >= Self.lostBuffersLimit { return "mic audio is being lost: \(fileName) is missing audio" }
+        guard watchSilence, let start = fileStartNs, nowNs > start else { return nil }
+        let last = max(lastSoundNs ?? start, start)
+        guard nowNs > last, nowNs - last > Self.silentAfterNs else { return nil }
+        return "mic silent: no sound reaches \(fileName) (check the mic and its cable)"
     }
 }
 
@@ -104,7 +144,15 @@ package final class AudioPipeline: @unchecked Sendable {
     private var appendFailed = false
     private var retryScheduled = false
     private var firstCaptureNs: UInt64?
-    private var formatChangeDrops = 0
+    /// Converts every buffer to the track format (`format`), set with the aligner.
+    private var converter: PCMConverter?
+    /// Source format of the last buffer written, to log changes.
+    private var lastSourceFormat: CMAudioFormatDescription?
+    /// Source format of the first buffer written.
+    private var firstSourceFormat: CMAudioFormatDescription?
+    private var formatChanges = 0
+    private var lostBuffers = 0
+    private let health = Mutex(AudioWriteHealth())
     private var finishContinuation: CheckedContinuation<AudioTrackResult, Never>?
 
     package init(queue: DispatchQueue, role: TrackInfo.Role, fileName: String, meter: AudioLevelMeter? = nil) {
@@ -122,6 +170,9 @@ package final class AudioPipeline: @unchecked Sendable {
 
     /// Host time just past the newest sample that arrived, or 0 before any. Thread-safe.
     package var latestSampleEndNs: UInt64 { latestEnd.withLock { $0 } }
+
+    /// What reached the file so far. Thread-safe.
+    package var writeHealth: AudioWriteHealth { health.withLock { $0 } }
 
     // MARK: Called on `queue` by the capture output
 
@@ -182,6 +233,7 @@ package final class AudioPipeline: @unchecked Sendable {
             outputChannels = channels
             self.timing = timing
             self.events = events
+            health.withLock { $0 = AudioWriteHealth(fileStartNs: timing.startNs) }
         }
     }
 
@@ -223,37 +275,38 @@ package final class AudioPipeline: @unchecked Sendable {
         while let first = held.first, GridMath.delta(ptsNs, first.ptsNs) > limitNs { held.removeFirst() }
     }
 
-    /// Fixes the track format (the oldest sample still to write decides) and t0, then replays
-    /// the held samples onto the grid.
+    /// Fixes the track format and t0, then replays the held samples onto the grid.
+    ///
+    /// The track format is fixed: Float32 at 48 kHz with the file's channel count. Every buffer is
+    /// converted to it, so a source that changes format (the Cam Link did 0.2 s into a take after
+    /// a cold open) keeps recording. Before, the oldest held buffer fixed the format and every later
+    /// buffer in another format was dropped: a whole take's camera mic track came out silent.
     private func setUpAligner(originNs: UInt64, currentFormat: CMAudioFormatDescription?) {
-        let trackFormat = held.first.flatMap { CMSampleBufferGetFormatDescription($0.buffer) }
-            ?? currentFormat
-            ?? observedFormat
-            ?? PCMSampleBuffers.fallbackFormat(sampleRate: Double(WriterSettings.audioSampleRate),
-                                               channels: outputChannels)
-        format = trackFormat
-        if let trackFormat, let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(trackFormat)?.pointee,
-           asbd.mSampleRate > 0 {
-            sampleRate = Int(asbd.mSampleRate.rounded())
-        }
+        sampleRate = WriterSettings.audioSampleRate
+        converter = PCMConverter(sampleRate: Double(sampleRate), channels: outputChannels)
+        format = converter?.output.formatDescription
+            ?? PCMSampleBuffers.fallbackFormat(sampleRate: Double(sampleRate), channels: outputChannels)
         aligner = AudioAligner(originNs: originNs, sampleRate: sampleRate)
         let replay = held
         held.removeAll()
         for item in replay { process(item.buffer, ptsNs: item.ptsNs) }
     }
 
-    private func process(_ buffer: CMSampleBuffer, ptsNs: UInt64) {
-        guard let format, let bufferFormat = CMSampleBufferGetFormatDescription(buffer) else { return }
-        guard Self.sameStreamFormat(bufferFormat, format) else {
-            // An AVAssetWriterInput cannot change source format mid-track.
-            if formatChangeDrops == 0 {
-                events?.append(.warning, [
-                    "track": role.rawValue,
-                    "message": "The audio format changed during recording; later audio is missing from this track.",
-                    "format": WriterSettings.audioFormatLabel(bufferFormat),
+    private func process(_ source: CMSampleBuffer, ptsNs: UInt64) {
+        guard format != nil, let sourceFormat = CMSampleBufferGetFormatDescription(source) else { return }
+        noteSourceFormat(sourceFormat)
+        // An AVAssetWriterInput cannot change source format mid-track: convert to the track format.
+        guard let buffer = converter?.convert(source) else {
+            // The aligner fills the hole with silence at the next buffer; the app warns.
+            lostBuffers += 1
+            health.withLock { $0.lostBuffers = lostBuffers }
+            if lostBuffers == 1 {
+                events?.append(.error, [
+                    "track": role.rawValue, "file": fileName,
+                    "message": "Audio could not be converted to the track format; that audio is missing from this track.",
+                    "format": WriterSettings.audioFormatDetail(sourceFormat),
                 ])
             }
-            formatChangeDrops += 1
             return
         }
         if let timing, let end = timing.audioEndFrame(sampleRate: sampleRate) { aligner?.endFrame = end }
@@ -278,11 +331,34 @@ package final class AudioPipeline: @unchecked Sendable {
                 : PCMSampleBuffers.copy(buffer, frameOffset: Int(plan.trimFrames), frameCount: Int(plan.keepFrames), at: at)
             if let out {
                 fifo.append(out)
+                if PCMSampleBuffers.hasNonZeroSample(out) {
+                    let endNs = ptsNs + UInt64(GridMath.ns(ofAudioFrames: count, sampleRate: sampleRate))
+                    health.withLock { $0.lastSoundNs = max($0.lastSoundNs ?? 0, endNs) }
+                }
             } else {
                 // Keep the timeline intact even if the samples could not be copied.
                 enqueueSilence(frames: plan.keepFrames, at: start)
             }
         }
+    }
+
+    /// Logs the first few source format changes. Each is converted, so no audio is lost.
+    private func noteSourceFormat(_ sourceFormat: CMAudioFormatDescription) {
+        defer { lastSourceFormat = sourceFormat }
+        guard let last = lastSourceFormat else {
+            firstSourceFormat = sourceFormat
+            return
+        }
+        guard !Self.sameStreamFormat(last, sourceFormat) else { return }
+        formatChanges += 1
+        guard formatChanges <= 5 else { return }
+        events?.append(.warning, [
+            "track": role.rawValue, "file": fileName,
+            "message": "The audio format changed during recording; TwinTake converts it, so the track keeps recording.",
+            "from": WriterSettings.audioFormatDetail(last),
+            "to": WriterSettings.audioFormatDetail(sourceFormat),
+            "changes": String(formatChanges),
+        ])
     }
 
     /// Logs a gap at most every `gapReportIntervalNs`, with the number of gaps since the last line.
@@ -318,7 +394,10 @@ package final class AudioPipeline: @unchecked Sendable {
         if plan.trimFrames > 0 {
             data["head_trim_ms"] = GridMath.ms(GridMath.ns(ofAudioFrames: plan.trimFrames, sampleRate: sampleRate))
         }
-        if let format { data["source_format"] = WriterSettings.audioFormatLabel(format) }
+        if let source = firstSourceFormat ?? lastSourceFormat {
+            data["source_format"] = WriterSettings.audioFormatLabel(source)
+            data["source_format_detail"] = WriterSettings.audioFormatDetail(source)
+        }
         events?.append(.trackStart, data)
     }
 
@@ -351,6 +430,7 @@ package final class AudioPipeline: @unchecked Sendable {
         while input.isReadyForMoreMediaData, !fifo.isEmpty {
             if !input.append(fifo.removeFirst()) {
                 appendFailed = true
+                health.withLock { $0.appendFailed = true }
                 break
             }
         }
@@ -382,11 +462,12 @@ package final class AudioPipeline: @unchecked Sendable {
             frames: frames,
             sourceSampleRate: sampleRate,
             channels: outputChannels,
-            sourceFormat: format.map(WriterSettings.audioFormatLabel),
+            sourceFormat: (firstSourceFormat ?? lastSourceFormat).map(WriterSettings.audioFormatLabel),
             gapPaddedFrames: aligner?.gapPaddedFrames ?? 0,
             overlapTrimmedFrames: aligner?.overlapTrimmedFrames ?? 0,
-            droppedBuffers: (aligner?.droppedBuffers ?? 0) + formatChangeDrops,
-            failed: appendFailed)
+            droppedBuffers: (aligner?.droppedBuffers ?? 0) + lostBuffers,
+            failed: appendFailed,
+            formatChanges: formatChanges)
         finishContinuation?.resume(returning: result)
         finishContinuation = nil
     }

@@ -131,6 +131,15 @@ package enum WriterSettings {
         return "\(asbd.mChannelsPerFrame) ch \(rate) kHz \(sample)"
     }
 
+    /// Full layout of an audio format for the event log, e.g.
+    /// "2 ch 48 kHz Float32 interleaved 8 B/frame flags 0x9".
+    package static func audioFormatDetail(_ format: CMAudioFormatDescription) -> String {
+        guard let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(format)?.pointee else { return "unknown" }
+        let layout = asbd.mFormatFlags & kAudioFormatFlagIsNonInterleaved != 0 ? "non-interleaved" : "interleaved"
+        return "\(audioFormatLabel(format)) \(layout) \(asbd.mBytesPerFrame) B/frame flags 0x"
+            + String(asbd.mFormatFlags, radix: 16)
+    }
+
     /// Channel count of an audio format, or nil when unknown.
     package static func channelCount(_ format: CMAudioFormatDescription?) -> Int? {
         guard let format, let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(format)?.pointee,
